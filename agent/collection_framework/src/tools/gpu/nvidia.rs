@@ -4,11 +4,54 @@ use super::common::{GpuDevice, GpuType};
 use super::utils::{list_gpu_pids_with_proc_fd, list_gpu_pids_with_proc_maps};
 use crate::error::ErrorCode;
 use anyhow::Result;
-use tracing as log;
 use log::{debug, error};
 use nvml_wrapper::NVML;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::process::Command;
+use tracing as log;
+
+/// NVML library names to try, in order.
+///
+/// `nvml-wrapper` defaults to the unversioned development symlink
+/// `libnvidia-ml.so`. Containers created by nvidia-container-toolkit only
+/// receive `libnvidia-ml.so.1` (pointing at the driver-versioned library),
+/// so the default name fails there with "cannot open shared object file".
+/// Try the versioned soname first, then fall back to the crate default for
+/// hosts that only ship the development symlink.
+const NVML_LIB_CANDIDATES: &[&str] = &["libnvidia-ml.so.1", "libnvidia-ml.so"];
+
+/// Initialize NVML by trying [`NVML_LIB_CANDIDATES`] in order.
+///
+/// Returns the last loader error when every candidate fails, so the caller
+/// keeps logging the same "Failed to initialize NVML" message as before.
+fn init_nvml() -> std::result::Result<NVML, nvml_wrapper::error::NvmlError> {
+    init_nvml_with(NVML_LIB_CANDIDATES)
+}
+
+/// Initialize NVML by trying `candidates` in order, returning the last
+/// loader error when every candidate fails. Split out from [`init_nvml`] so
+/// the iteration and error-propagation semantics are testable without a GPU.
+fn init_nvml_with(
+    candidates: &[&str],
+) -> std::result::Result<NVML, nvml_wrapper::error::NvmlError> {
+    let mut last_err = None;
+    for name in candidates {
+        match NVML::builder().lib_path(OsStr::new(name)).init() {
+            Ok(nvml) => return Ok(nvml),
+            Err(e) => {
+                debug!("NVML init via {} failed: {}", name, e);
+                last_err = Some(e);
+            }
+        }
+    }
+    // The candidate list is a non-empty constant, so this branch is only a
+    // safety net; keep the crate default as the final fallback.
+    match last_err {
+        Some(e) => Err(e),
+        None => NVML::init(),
+    }
+}
 
 pub struct NvidiaDevice;
 
@@ -19,7 +62,7 @@ impl NvidiaDevice {
 
     /// Scan using NVML library
     fn scan_with_nvml(&self) -> Result<(Vec<i32>, HashMap<i32, i32>, HashMap<i32, Vec<i32>>)> {
-        let nvml = NVML::init().map_err(|e| {
+        let nvml = init_nvml().map_err(|e| {
             let err_msg = format!("Failed to initialize NVML: {}", e);
             error!("{}", err_msg);
             anyhow::anyhow!(err_msg)
@@ -74,7 +117,13 @@ impl NvidiaDevice {
     ) -> Result<(Vec<i32>, HashMap<i32, i32>, HashMap<i32, Vec<i32>>)> {
         let output = Command::new("nsenter")
             .args([
-                "-t", "1", "-m", "-u", "-i", "-n", "-p",
+                "-t",
+                "1",
+                "-m",
+                "-u",
+                "-i",
+                "-n",
+                "-p",
                 "nvidia-smi",
                 "--query-compute-apps=pid,gpu_uuid",
                 "--format=csv,noheader,nounits",
@@ -119,7 +168,13 @@ impl NvidiaDevice {
     fn get_gpu_index_from_uuid(&self, gpu_uuid: &str) -> Result<i32, String> {
         let output = Command::new("nsenter")
             .args([
-                "-t", "1", "-m", "-u", "-i", "-n", "-p",
+                "-t",
+                "1",
+                "-m",
+                "-u",
+                "-i",
+                "-n",
+                "-p",
                 "nvidia-smi",
                 "--query-gpu=uuid,index",
                 "--format=csv,noheader,nounits",
@@ -195,7 +250,7 @@ impl GpuDevice for NvidiaDevice {
         // Cascading fallback strategy to avoid phantom PIDs
         // Try strategies in order: NVML -> /dev+/proc/fd -> /proc/maps
         // Only proceed to next strategy if current one returns empty results
-        
+
         // Strategy 1: NVML (most reliable, provides PID→GPU mapping)
         let nvml_result = self.scan_with_nvml();
         match nvml_result {
@@ -219,7 +274,10 @@ impl GpuDevice for NvidiaDevice {
         if pid_to_gpu.is_empty() && !all_pids.is_empty() {
             let pids_vec: Vec<i32> = all_pids.iter().copied().collect();
             if let Ok((_, p2g, g2p)) = self.scan_with_nsenter(&pids_vec) {
-                debug!("nsenter+nvidia-smi supplement mapping succeeded: {} PIDs", p2g.len());
+                debug!(
+                    "nsenter+nvidia-smi supplement mapping succeeded: {} PIDs",
+                    p2g.len()
+                );
                 pid_to_gpu.extend(p2g);
                 merge_gpu_to_pids(&mut gpu_to_pids, g2p);
             }
@@ -234,7 +292,13 @@ impl GpuDevice for NvidiaDevice {
     fn get_memory_usage_by_pid(&self, pid: i32) -> Result<u64> {
         let output = Command::new("nsenter")
             .args([
-                "-t", "1", "-m", "-u", "-i", "-n", "-p",
+                "-t",
+                "1",
+                "-m",
+                "-u",
+                "-i",
+                "-n",
+                "-p",
                 "nvidia-smi",
                 "--query-compute-apps=pid,used_memory",
                 "--format=csv,noheader,nounits",
@@ -280,7 +344,13 @@ impl GpuDevice for NvidiaDevice {
     fn get_total_memory(&self, gpu_id: u32) -> Result<u64> {
         let output = Command::new("nsenter")
             .args([
-                "-t", "1", "-m", "-u", "-i", "-n", "-p",
+                "-t",
+                "1",
+                "-m",
+                "-u",
+                "-i",
+                "-n",
+                "-p",
                 "nvidia-smi",
                 "--query-gpu=memory.total",
                 "--format=csv,noheader,nounits",
@@ -338,7 +408,13 @@ impl GpuDevice for NvidiaDevice {
     fn get_gpu_model(&self) -> Result<String> {
         let output = Command::new("nsenter")
             .args([
-                "-t", "1", "-m", "-u", "-i", "-n", "-p",
+                "-t",
+                "1",
+                "-m",
+                "-u",
+                "-i",
+                "-n",
+                "-p",
                 "nvidia-smi",
                 "--query-gpu=name",
                 "--format=csv,noheader,nounits",
@@ -375,7 +451,13 @@ impl GpuDevice for NvidiaDevice {
     fn get_all_gpu_ids(&self) -> Result<Vec<i32>> {
         let output = Command::new("nsenter")
             .args([
-                "-t", "1", "-m", "-u", "-i", "-n", "-p",
+                "-t",
+                "1",
+                "-m",
+                "-u",
+                "-i",
+                "-n",
+                "-p",
                 "nvidia-smi",
                 "--query-gpu=index",
                 "--format=csv,noheader,nounits",
@@ -413,22 +495,19 @@ impl GpuDevice for NvidiaDevice {
 
     fn filter_gpu_pids(&self, target_pids: &[i32]) -> Result<Vec<i32>> {
         let (all_pids, pid_to_gpu_map, _) = self.scan_processes()?;
-        
+
         let result: Vec<i32> = target_pids
             .iter()
             .filter(|&&pid| all_pids.contains(&pid) || pid_to_gpu_map.contains_key(&pid))
             .copied()
             .collect();
-        
+
         Ok(result)
     }
 }
 
 /// Helper function to merge GPU to PIDs mapping
-fn merge_gpu_to_pids(
-    target: &mut HashMap<i32, Vec<i32>>,
-    source: HashMap<i32, Vec<i32>>,
-) {
+fn merge_gpu_to_pids(target: &mut HashMap<i32, Vec<i32>>, source: HashMap<i32, Vec<i32>>) {
     for (gpu_id, pids) in source {
         let entry = target.entry(gpu_id).or_insert_with(Vec::new);
         for pid in pids {
@@ -436,5 +515,52 @@ fn merge_gpu_to_pids(
                 entry.push(pid);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression pin for the container NVML fix: the versioned soname
+    /// injected by nvidia-container-toolkit must be tried before the
+    /// unversioned development symlink the crate defaults to.
+    #[test]
+    fn nvml_candidates_prefer_versioned_soname() {
+        assert_eq!(
+            NVML_LIB_CANDIDATES,
+            &["libnvidia-ml.so.1", "libnvidia-ml.so"]
+        );
+    }
+
+    /// Behavior-level regression for the container fix: initialization must
+    /// iterate the candidates in order and propagate the LAST loader error.
+    /// Both names below cannot exist, so the error must mention the second
+    /// (last) candidate and not the first. A revert to the crate default
+    /// (`NVML::init()`, which only tries `libnvidia-ml.so`) fails this test
+    /// even on hosts without a GPU.
+    #[test]
+    fn init_nvml_tries_candidates_in_order_and_keeps_last_error() {
+        let candidates = ["aiprof-eval-missing-a.so", "aiprof-eval-missing-b.so"];
+        let err = init_nvml_with(&candidates).expect_err("missing libraries must fail to load");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("aiprof-eval-missing-b.so"),
+            "last candidate error must be propagated, got: {msg}"
+        );
+        assert!(
+            !msg.contains("aiprof-eval-missing-a.so"),
+            "earlier candidate errors must not mask the last one, got: {msg}"
+        );
+    }
+
+    /// Real loader check; requires an NVIDIA driver on the host, so it is
+    /// ignored by default (CI runners have no GPU). Run on a GPU host with:
+    /// `cargo test -p CollectionFramework nvml -- --ignored`
+    #[test]
+    #[ignore]
+    fn nvml_initializes_on_gpu_host() {
+        let nvml = init_nvml().expect("NVML should initialize on a GPU host");
+        assert!(nvml.device_count().expect("device_count") >= 1);
     }
 }
