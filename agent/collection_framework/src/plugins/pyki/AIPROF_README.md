@@ -28,6 +28,13 @@ The script wraps this tree's `Makefile`, builds a wheel, and copies it into
 `pyki_dev_dir/pyki/`, overwriting the shipped wheel for that CPython
 version. Run it once per interpreter for a full cp39..cp312 matrix.
 
+For the shippable matrix use `./sync_to_cf.sh --manylinux`: it builds
+cp39–cp312 manylinux2014 wheels in a container and bind-mounts the shared
+`src/third_party/profiler/` tree at `/third_party/profiler`, which is where
+`setup.py`'s `../../third_party/profiler` paths and `profiler-link.h`
+resolve from the `/work` staging root. Set `PIP_INDEX_URL` to forward a
+package mirror into the container.
+
 Requirements: `python3.{9,10,11,12}` + `pip`, Rust toolchain (for
 `src/pyki/native/rust/`), a C++17 compiler.
 
