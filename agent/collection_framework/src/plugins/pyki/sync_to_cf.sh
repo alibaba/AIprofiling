@@ -13,6 +13,11 @@
 #
 # The container mode needs podman/docker plus a host rust toolchain at
 # ~/.cargo + ~/.rustup, which it mounts in rather than downloading.
+# It also mounts the shared libprofiler tree (src/third_party/profiler/)
+# at /third_party/profiler: setup.py links ../../third_party/profiler and
+# native/profiler-link.h resolves five levels up, both of which land on
+# /third_party/profiler from the /work staging root.
+# Set PIP_INDEX_URL to forward a package mirror into the container.
 #
 # Keep the version in src/pyki/__init__.py in sync with PYKI_VERSION and
 # PYKI_VERSION_IN in agent/collection_framework/src/const.rs — CF reinstalls
@@ -74,6 +79,18 @@ build_manylinux() {
              "with rustup first" >&2
         exit 1
     fi
+    if [ ! -d "$SCRIPT_DIR/../../third_party/profiler" ]; then
+        echo "error: shared libprofiler tree not found at" \
+             "$SCRIPT_DIR/../../third_party/profiler" >&2
+        exit 1
+    fi
+
+    # Forward an optional pip mirror into the container; an empty
+    # PIP_INDEX_URL would break pip, so only pass it when set.
+    local pip_env=()
+    if [ -n "${PIP_INDEX_URL:-}" ]; then
+        pip_env+=(-e "PIP_INDEX_URL=$PIP_INDEX_URL")
+    fi
 
     local work out
     work="$(mktemp -d)"
@@ -117,7 +134,9 @@ INNER
         -v "$out":/out:Z \
         -v "$HOME/.cargo":/hostcargo:Z \
         -v "$HOME/.rustup":/hostrustup:Z \
+        -v "$SCRIPT_DIR/../../third_party/profiler":/third_party/profiler:Z \
         -e PY_TAGS="$PY_TAGS" \
+        ${pip_env[@]+"${pip_env[@]}"} \
         "$MANYLINUX_IMAGE" \
         bash /work/.build_in_container.sh
 
