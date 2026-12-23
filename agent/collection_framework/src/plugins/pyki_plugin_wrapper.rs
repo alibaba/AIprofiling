@@ -28,6 +28,20 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::{Mutex, Semaphore};
 use tracing as log;
 
+/// Torch-profiler activities for a Pyki injection.
+///
+/// The GPU indicator is collected by Pyki itself (see `config.yaml`), so a
+/// GPU-enabled task always needs CUDA activities. The Torch indicator shares
+/// the same injection and adds nothing to the activity set; requiring it used
+/// to silently downgrade GPU-only tasks to CPU-only traces.
+fn pyki_activities(indicators: &[IndicatorName]) -> &'static str {
+    if indicators.iter().any(|x| *x == IndicatorName::GPU) {
+        "cpu,gpu"
+    } else {
+        ""
+    }
+}
+
 // Global semaphore that caps concurrent file processing to avoid memory spikes
 // from processing multiple large files at once.
 static FILE_PROCESSING_SEMAPHORE: once_cell::sync::Lazy<Arc<Semaphore>> =
@@ -189,27 +203,7 @@ impl PykiPluginWrapper {
             }
         }
 
-        let activities = if args
-            .enable_indicator
-            .iter()
-            .any(|x| *x == IndicatorName::GPU)
-        {
-            if args
-                .enable_indicator
-                .iter()
-                .any(|x| *x == IndicatorName::Torch)
-            {
-                "cpu,gpu"
-            } else {
-                // Should not reach this branch — kernel metrics should be collected by a different collector.
-                log::error!(
-                    "Pyki Collector enable gpu kernel indicator, but not enable torch indicator."
-                );
-                "cpu"
-            }
-        } else {
-            ""
-        };
+        let activities = pyki_activities(&args.enable_indicator);
 
         let enable_pystack = Some(
             args.enable_indicator
@@ -871,4 +865,35 @@ async fn post_processing_torch(
 
     // 8. Return the collected step statistics.
     Ok((stat_step, step_end_time))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression for the GPU-only downgrade: a task that enables just the
+    /// GPU indicator must still request CUDA activities. The old code logged
+    /// "but not enable torch indicator" and returned "cpu", producing traces
+    /// with zero kernel events.
+    #[test]
+    fn gpu_only_task_requests_cuda_activities() {
+        assert_eq!(pyki_activities(&[IndicatorName::GPU]), "cpu,gpu");
+    }
+
+    #[test]
+    fn gpu_and_torch_share_the_same_activities() {
+        assert_eq!(
+            pyki_activities(&[IndicatorName::GPU, IndicatorName::Torch]),
+            "cpu,gpu"
+        );
+    }
+
+    #[test]
+    fn non_gpu_tasks_keep_the_previous_behavior() {
+        assert_eq!(pyki_activities(&[IndicatorName::Torch]), "");
+        assert_eq!(pyki_activities(&[IndicatorName::PyStack]), "");
+        assert_eq!(pyki_activities(&[IndicatorName::Snapshot]), "");
+        assert_eq!(pyki_activities(&[IndicatorName::Unknown]), "");
+        assert_eq!(pyki_activities(&[]), "");
+    }
 }
