@@ -40,3 +40,8 @@ Requirements: `python3.{9,10,11,12}` + `pip`, Rust toolchain (for
 - `third-party/` — pybind11 (libprofiler.a is shared with the injector at
   `agent/collection_framework/src/third_party/profiler/` and linked from
   `setup.py` via a relative path)
+- `src/pyki/native/profiler-link.h` — local symlink retargeted to the shared
+  header `src/third_party/profiler/include/profiler.h` (five levels up).
+  Upstream pyki kept libprofiler under `third-party/libprofiler/`, which this
+  vendored tree does not ship; the dangling link broke `sync_to_cf.sh` until
+  retargeted. `test/unit/test_pyki_header_link.py` pins the resolution.
