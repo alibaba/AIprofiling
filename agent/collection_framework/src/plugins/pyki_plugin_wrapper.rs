@@ -378,8 +378,12 @@ impl PykiPluginWrapper {
                         Err(e) => break Err(e),
                     }
                 };
-                if let Some(t) = stdout_thread { let _ = t.join(); }
-                if let Some(t) = stderr_thread { let _ = t.join(); }
+                if let Some(t) = stdout_thread {
+                    let _ = t.join();
+                }
+                if let Some(t) = stderr_thread {
+                    let _ = t.join();
+                }
                 let exit_status = match exit_status {
                     Ok(status) => status,
                     Err(e) => {
@@ -459,24 +463,22 @@ impl PykiPluginWrapper {
                                                         .lock()
                                                         .await
                                                         .insert(pid, (stat_step, step_end_time));
-                                                    let _ = sender.send(
-                                                        SchedulerEvent::WritingFinish(
+                                                    let _ =
+                                                        sender.send(SchedulerEvent::WritingFinish(
                                                             CollectorName::Pyki,
                                                             pid,
-                                                        ),
-                                                    );
+                                                        ));
                                                 }
                                                 Err(e) => {
                                                     log::error!(
                                                         "Error processing profile file: {}",
                                                         e
                                                     );
-                                                    let _ = sender.send(
-                                                        SchedulerEvent::CollectFailed(
+                                                    let _ =
+                                                        sender.send(SchedulerEvent::CollectFailed(
                                                             CollectorName::Pyki,
                                                             pid,
-                                                        ),
-                                                    );
+                                                        ));
                                                 }
                                             }
                                         });
